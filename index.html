@@ -1,13 +1,43 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="theme-init">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/vite.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Real-time AI Search Assistant</title>
-    <meta property="og:image" content="https://bolt.new/static/og_default.png" />
-    <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:image" content="https://bolt.new/static/og_default.png" />
+    <link rel="icon" type="image/png" href="/1775218881775-3ee13392-9669-4d24-ae5f-9ac05cae51cf.png" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>ITA AI</title>
+    <meta name="theme-color" content="#050B1F" />
+    <meta name="description" content="ITA AI — your real-time AI search assistant." />
+
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+
+    <!-- Set the theme before React renders, so there is no flash of the wrong theme. -->
+    <script>
+      (function () {
+        try {
+          var root = document.documentElement;
+          var stored = localStorage.getItem('ita-theme');
+          var mode = stored === 'light' || stored === 'dark' || stored === 'system' ? stored : 'system';
+          var systemDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var isDark = mode === 'dark' || (mode === 'system' && systemDark);
+          root.classList.toggle('dark', isDark);
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', isDark ? '#050B1F' : '#EEF2FF');
+          // Allow transitions only after the first paint.
+          requestAnimationFrame(function () {
+            requestAnimationFrame(function () {
+              root.classList.remove('theme-init');
+            });
+          });
+        } catch (error) {
+          /* localStorage can be blocked; keep the default theme. */
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

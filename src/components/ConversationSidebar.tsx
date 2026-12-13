@@ -1,6 +1,7 @@
-import { useMemo } from 'react';
-import { Conversation, ConversationGroup } from '../types/chat';
-import { Plus, MessageSquare, Clock, Calendar, Trash2 } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { Plus, Search, Sparkles, X } from 'lucide-react';
+import type { Conversation, ConversationGroup } from '../types/chat';
+import ChatHistoryItem from './ChatHistoryItem';
 
 interface ConversationSidebarProps {
   conversations: Conversation[];
@@ -10,40 +11,41 @@ interface ConversationSidebarProps {
   onDeleteConversation?: (id: string) => void;
   isOpen: boolean;
   onClose: () => void;
+  onOpenAgents?: () => void;
 }
 
-// ─── Time Grouping Logic ──────────────────────────────────────────────────────
+// ─── Time grouping: Today / Yesterday / Previous 7 days / Older ───────────────
 
-function groupConversationsByTime(conversations: Conversation[]): ConversationGroup[] {
-  const now = new Date();
-  const startOfWeek = new Date(now);
-  startOfWeek.setDate(now.getDate() - now.getDay());
-  startOfWeek.setHours(0, 0, 0, 0);
+function startOfDay(date: Date): Date {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate());
+}
 
-  const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+export function groupConversationsByTime(conversations: Conversation[]): ConversationGroup[] {
+  const today = startOfDay(new Date());
+  const yesterday = new Date(today);
+  yesterday.setDate(today.getDate() - 1);
+  const sevenDaysAgo = new Date(today);
+  sevenDaysAgo.setDate(today.getDate() - 7);
 
   const groups: ConversationGroup[] = [
-    { label: 'This Week', conversations: [] },
-    { label: 'This Month', conversations: [] },
+    { label: 'Today', conversations: [] },
+    { label: 'Yesterday', conversations: [] },
+    { label: 'Previous 7 days', conversations: [] },
     { label: 'Older', conversations: [] },
   ];
 
-  conversations.forEach((conv) => {
-    const convDate = new Date(conv.updated_at || conv.created_at);
-    
-    if (convDate >= startOfWeek) {
-      groups[0].conversations.push(conv);
-    } else if (convDate >= startOfMonth) {
-      groups[1].conversations.push(conv);
-    } else {
-      groups[2].conversations.push(conv);
-    }
+  conversations.forEach((conversation) => {
+    const date = new Date(conversation.updated_at || conversation.created_at);
+    if (date >= today) groups[0].conversations.push(conversation);
+    else if (date >= yesterday) groups[1].conversations.push(conversation);
+    else if (date >= sevenDaysAgo) groups[2].conversations.push(conversation);
+    else groups[3].conversations.push(conversation);
   });
 
-  return groups.filter((g) => g.conversations.length > 0);
+  return groups.filter((group) => group.conversations.length > 0);
 }
 
-// ─── Main Component ───────────────────────────────────────────────────────────
+// ─── Main component ──────────────────────────────────────────────────────────
 
 export default function ConversationSidebar({
   conversations,
@@ -53,8 +55,17 @@ export default function ConversationSidebar({
   onDeleteConversation,
   isOpen,
   onClose,
+  onOpenAgents,
 }: ConversationSidebarProps) {
-  const conversationGroups = useMemo(() => groupConversationsByTime(conversations), [conversations]);
+  const [query, setQuery] = useState('');
+
+  const filtered = useMemo(() => {
+    const term = query.trim().toLowerCase();
+    if (!term) return conversations;
+    return conversations.filter((conversation) => conversation.title.toLowerCase().includes(term));
+  }, [conversations, query]);
+
+  const groups = useMemo(() => groupConversationsByTime(filtered), [filtered]);
 
   const handleNewChat = () => {
     onNewChat();
@@ -66,110 +77,109 @@ export default function ConversationSidebar({
     onClose();
   };
 
-  const handleDelete = (e: React.MouseEvent, id: string) => {
-    e.stopPropagation();
-    onDeleteConversation?.(id);
-  };
-
-  const sidebarContent = (
-    <div className="h-full flex flex-col bg-gray-900/98 border-r border-gray-800/60 backdrop-blur-xl">
-      {/* Header */}
-      <div className="p-4 border-b border-gray-800/60">
-        <div className="flex items-center justify-between mb-4">
-          <span className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Conversation History</span>
+  const content = (
+    <div className="themed flex h-full flex-col bg-sidebar/85 backdrop-blur-xl">
+      <div className="flex-shrink-0 space-y-3 p-3">
+        {/* New Chat with gradient outline */}
+        <div className="rounded-xl bg-[linear-gradient(100deg,rgb(var(--accent)),rgb(var(--accent-2)))] p-px">
+          <button
+            type="button"
+            onClick={handleNewChat}
+            className="new-chat-btn flex w-full items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium active:scale-[0.99]"
+          >
+            <Plus className="h-[18px] w-[18px]" strokeWidth={2} />
+            New Chat
+          </button>
         </div>
-        <button
-          onClick={handleNewChat}
-          className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-gradient-to-r from-blue-600 to-cyan-600 hover:from-blue-500 hover:to-cyan-500 text-white rounded-xl font-medium text-sm shadow-lg shadow-blue-500/20 transition-all duration-200 active:scale-[0.98]"
-        >
-          <Plus className="w-4 h-4" />
-          New Chat
-        </button>
+
+        {/* Search */}
+        <div className="relative">
+          <Search
+            className="pointer-events-none absolute left-3 top-1/2 h-[18px] w-[18px] -translate-y-1/2 text-muted"
+            strokeWidth={1.75}
+          />
+          <input
+            type="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Search"
+            aria-label="Search chats"
+            className="themed h-11 w-full rounded-xl border border-subtle/25 bg-surface/60 pl-10 pr-3 text-sm text-primary placeholder:text-muted transition-colors focus:border-accent/50 focus:outline-none"
+          />
+        </div>
       </div>
 
-      {/* Conversation Groups */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-4">
-        {conversations.length === 0 ? (
-          <div className="text-center py-12">
-            <MessageSquare className="w-8 h-8 text-gray-700 mx-auto mb-3" />
-            <p className="text-sm text-gray-600">No conversations yet</p>
-            <p className="text-xs text-gray-700 mt-1">Start a new chat above</p>
-          </div>
+      {/* History */}
+      <div className="themed-scroll flex-1 px-2 pb-3">
+        {groups.length === 0 ? (
+          <p className="px-2 py-8 text-center text-sm text-muted">
+            {conversations.length === 0 ? 'No conversations yet' : 'No chats match your search'}
+          </p>
         ) : (
-          conversationGroups.map((group) => (
-            <div key={group.label}>
-              <div className="flex items-center gap-2 px-2 mb-2">
-                {group.label === 'This Week' ? (
-                  <Clock className="w-3.5 h-3.5 text-gray-500" />
-                ) : (
-                  <Calendar className="w-3.5 h-3.5 text-gray-500" />
-                )}
-                <span className="text-xs font-medium text-gray-500 uppercase tracking-wide">{group.label}</span>
+          <div className="space-y-4">
+            {groups.map((group) => (
+              <div key={group.label}>
+                <p className="px-3 pb-1.5 pt-1 text-[11px] font-medium uppercase tracking-wide text-muted">
+                  {group.label}
+                </p>
+                <div className="space-y-0.5">
+                  {group.conversations.map((conversation) => (
+                    <ChatHistoryItem
+                      key={conversation.id}
+                      conversation={conversation}
+                      isActive={currentConversationId === conversation.id}
+                      onSelect={handleSelect}
+                      onDelete={onDeleteConversation}
+                    />
+                  ))}
+                </div>
               </div>
-              <div className="space-y-1">
-                {group.conversations.map((conv) => (
-                  <button
-                    key={conv.id}
-                    onClick={() => handleSelect(conv.id)}
-                    className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl transition-all duration-200 text-left group ${
-                      currentConversationId === conv.id
-                        ? 'bg-gradient-to-r from-blue-600/30 to-cyan-600/20 border border-blue-500/30 text-white'
-                        : 'text-gray-400 hover:bg-gray-800/60 hover:text-white border border-transparent'
-                    }`}
-                  >
-                    <MessageSquare className={`w-4 h-4 flex-shrink-0 transition-colors ${
-                      currentConversationId === conv.id ? 'text-blue-400' : 'text-gray-600 group-hover:text-gray-400'
-                    }`} />
-                    <span className="truncate text-sm flex-1">{conv.title}</span>
-                    {currentConversationId === conv.id && (
-                      <span className="text-[10px] font-medium text-cyan-400 bg-cyan-400/10 px-1.5 py-0.5 rounded">active</span>
-                    )}
-                    {onDeleteConversation && (
-                      <span
-                        onClick={(e) => handleDelete(e, conv.id)}
-                        className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-red-500/20 text-gray-500 hover:text-red-400 transition-all"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </span>
-                    )}
-                  </button>
-                ))}
-              </div>
-            </div>
-          ))
+            ))}
+          </div>
         )}
       </div>
 
-      {/* Task 5: Knowledge Library — disabled/coming soon, no active buttons */}
-      <div className="border-t border-gray-800/60 p-4">
-        <div className="flex items-center gap-2 mb-2">
-          <span className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Knowledge Library</span>
+      {onOpenAgents && (
+        <div className="flex-shrink-0 border-t border-subtle/20 p-3">
+          <button
+            type="button"
+            onClick={onOpenAgents}
+            className="themed flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm text-secondary transition-colors hover:bg-surface-hover/70 hover:text-primary"
+          >
+            <Sparkles className="h-[18px] w-[18px] text-accent" strokeWidth={1.75} />
+            Agents
+          </button>
         </div>
-        <div className="px-3 py-3 rounded-xl bg-gray-800/30 border border-gray-800/50 cursor-not-allowed">
-          <p className="text-xs text-gray-600">Coming soon — upload documents, link data sources, and build your personal knowledge base.</p>
-        </div>
-      </div>
+      )}
     </div>
   );
 
   return (
     <>
       {/* Desktop sidebar */}
-      <div className="hidden lg:block w-72 h-screen flex-shrink-0 sidebar-panel">
-        {sidebarContent}
-      </div>
+      <aside className="sidebar-panel hidden h-full w-72 flex-shrink-0 border-r border-subtle/20 lg:block">
+        {content}
+      </aside>
 
-      {/* Mobile overlay + drawer */}
+      {/* Mobile drawer */}
       {isOpen && (
-        <>
+        <div className="lg:hidden">
           <div
-            className="fixed inset-0 bg-black/60 z-40 lg:hidden animate-fade-in backdrop-blur-sm"
+            className="fixed inset-0 z-40 animate-fade-in bg-slate-950/50 backdrop-blur-sm"
             onClick={onClose}
           />
-          <div className="fixed inset-y-0 left-0 w-72 z-50 lg:hidden animate-slide-in-left">
-            {sidebarContent}
+          <div className="fixed inset-y-0 left-0 z-50 w-72 animate-slide-in-left shadow-soft">
+            {content}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close chat history"
+              className="themed absolute right-2 top-2 flex h-9 w-9 items-center justify-center rounded-lg text-muted transition-colors hover:bg-surface-hover hover:text-primary"
+            >
+              <X className="h-5 w-5" strokeWidth={1.75} />
+            </button>
           </div>
-        </>
+        </div>
       )}
     </>
   );

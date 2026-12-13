@@ -1,78 +1,64 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { Minimize2 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
-import { Conversation, Message, AIAgent, UserSettings } from '../types/chat';
+import type { Conversation, Message, AIAgent, UserSettings } from '../types/chat';
 import ConversationSidebar from './ConversationSidebar';
 import AgentsPanel from './AgentsPanel';
 import ChatMessage from './ChatMessage';
 import ChatInput from './ChatInput';
 import LoadingMessage from './LoadingMessage';
-import ModelDropdown from './ModelDropdown';
-import Avatar from './Avatar';
+import Header from './Header';
+import HeroOrb from './HeroOrb';
+import SuggestionChips from './SuggestionChips';
+import SettingsDialog from './SettingsDialog';
 import { useAuth } from '../contexts/AuthContext';
+import { useTheme } from '../theme/useTheme';
 import { getConversationalResponse } from '../lib/conversationalAI';
-import { getAIResponse, generateSmartTitle, getQuickActionPrompt, clearConversationMemory } from '../lib/clientAI';
-import { Menu, Bot, Minimize2, Sparkles } from 'lucide-react';
-
-const APP_LOGO = '/1775218881775-3ee13392-9669-4d24-ae5f-9ac05cae51cf.png';
+import {
+  getAIResponse,
+  generateSmartTitle,
+  getQuickActionPrompt,
+  clearConversationMemory,
+} from '../lib/clientAI';
 
 export default function ChatPage() {
   const { user } = useAuth();
   const navigate = useNavigate();
-  
-  // ─── Core State ──────────────────────────────────────────────────────────────
+  const { toggleTheme } = useTheme();
+
+  // ─── Core state ─────────────────────────────────────────────────────────────
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [currentConversationId, setCurrentConversationId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [loading, setLoading] = useState(false);
-  
-  // ─── Settings State ──────────────────────────────────────────────────────────
+
+  // ─── Settings state ────────────────────────────────────────────────────────
   const [selectedModel, setSelectedModel] = useState('ita-v2.1');
   const [focusMode, setFocusMode] = useState(false);
-  const [darkMode, setDarkMode] = useState(true);
   const [userName, setUserName] = useState('');
   const [personality, setPersonality] = useState('general');
-  
-  // ─── Panel State ─────────────────────────────────────────────────────────────
+
+  // ─── Panel state ───────────────────────────────────────────────────────────
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [agentsPanelOpen, setAgentsPanelOpen] = useState(false);
-  const [menuGlowDismissed, setMenuGlowDismissed] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [isMobile, setIsMobile] = useState(false);
-  
-  // ─── Data State ──────────────────────────────────────────────────────────────
+
+  // ─── Data state ────────────────────────────────────────────────────────────
   const [agents, setAgents] = useState<AIAgent[]>([]);
   const [userSettings, setUserSettings] = useState<UserSettings | null>(null);
-  
-  // ─── Refs ────────────────────────────────────────────────────────────────────
+
+  // ─── Refs ──────────────────────────────────────────────────────────────────
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const chatContainerRef = useRef<HTMLDivElement>(null);
 
-  // ─── Greetings ───────────────────────────────────────────────────────────────
-  const greetings = ['Hello', 'Welcome back', 'Hi there', 'Good to see you', 'Hey'];
-  const subtexts = [
-    "I'm here to help you",
-    'Ask me anything',
-    'How can I assist you today?',
-    "What's on your mind?",
-    'Ready to help with anything!',
-  ];
-  const [greetingText] = useState(greetings[Math.floor(Math.random() * greetings.length)]);
-  const [subtextIndex, setSubtextIndex] = useState(0);
-
-  // ─── Initial Load ────────────────────────────────────────────────────────────
-
+  // ─── Initial load ──────────────────────────────────────────────────────────
   useEffect(() => {
-    const savedName = localStorage.getItem('userName') || '';
-    const savedPersonality = localStorage.getItem('aiPersonality') || 'general';
-    const savedDarkMode = localStorage.getItem('darkMode') !== 'false';
-    const glowDismissed = localStorage.getItem('menuGlowDismissed') === 'true';
-    setUserName(savedName);
-    setPersonality(savedPersonality);
-    setDarkMode(savedDarkMode);
-    setMenuGlowDismissed(glowDismissed);
+    setUserName(localStorage.getItem('userName') ?? '');
+    setPersonality(localStorage.getItem('aiPersonality') ?? 'general');
   }, []);
 
-  // Detect mobile
   useEffect(() => {
     const check = () => setIsMobile(window.innerWidth < 1024);
     check();
@@ -80,19 +66,13 @@ export default function ChatPage() {
     return () => window.removeEventListener('resize', check);
   }, []);
 
+  // ─── Data fetching ─────────────────────────────────────────────────────────
   useEffect(() => {
-    const timer = setInterval(() => setSubtextIndex((p) => (p + 1) % subtexts.length), 4000);
-    return () => clearInterval(timer);
-  }, []);
-
-  // ─── Data Fetching ───────────────────────────────────────────────────────────
-
-  useEffect(() => {
-    if (user) {
-      loadConversations();
-      loadAgents();
-      loadUserSettings();
-    }
+    if (!user) return;
+    loadConversations();
+    loadAgents();
+    loadUserSettings();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user]);
 
   useEffect(() => {
@@ -135,7 +115,7 @@ export default function ChatPage() {
       .select('*')
       .eq('user_id', user.id)
       .single();
-    
+
     if (!error && data) {
       setUserSettings(data);
       setSelectedModel(data.selected_model);
@@ -156,25 +136,21 @@ export default function ChatPage() {
       })
       .select()
       .single();
-    
+
     if (!error && data) setUserSettings(data);
   };
 
   const updateUserSettings = async (updates: Partial<UserSettings>) => {
     if (!user || !userSettings) return;
-    
-    const { error } = await supabase
-      .from('user_settings')
-      .update(updates)
-      .eq('user_id', user.id);
-    
+
+    const { error } = await supabase.from('user_settings').update(updates).eq('user_id', user.id);
+
     if (!error) {
       setUserSettings({ ...userSettings, ...updates });
     }
   };
 
-  // ─── User Display Name ──────────────────────────────────────────────────────
-
+  // ─── Display helpers ───────────────────────────────────────────────────────
   const getDisplayName = () => {
     if (userName) return userName;
     if (user?.email) {
@@ -184,44 +160,48 @@ export default function ChatPage() {
     return 'User';
   };
 
-  const getUserAvatar = () => {
-    return user?.user_metadata?.avatar_url || null;
+  const getUserAvatar = (): string | null => {
+    const url = user?.user_metadata?.avatar_url;
+    return typeof url === 'string' && url.length > 0 ? url : null;
   };
 
-  // ─── Conversation Management ─────────────────────────────────────────────────
-
+  // ─── Conversation management ───────────────────────────────────────────────
   const createConversation = async (firstMessage: string): Promise<string> => {
     const title = await generateSmartTitle(firstMessage);
-    
+
     const { data, error } = await supabase
       .from('conversations')
       .insert({ user_id: user!.id, title })
       .select()
       .single();
-    
+
     if (error || !data) throw new Error('Failed to create conversation');
-    setConversations((prev) => [data, ...prev]);
+    setConversations((previous) => [data, ...previous]);
     setCurrentConversationId(data.id);
     return data.id;
   };
 
   const deleteConversation = async (id: string) => {
     if (!confirm('Are you sure you want to delete this conversation?')) return;
-    
+
     await supabase.from('messages').delete().eq('conversation_id', id);
     await supabase.from('conversations').delete().eq('id', id);
-    
+
     clearConversationMemory(id);
-    setConversations(prev => prev.filter(c => c.id !== id));
-    
+    setConversations((previous) => previous.filter((conversation) => conversation.id !== id));
+
     if (currentConversationId === id) {
       setCurrentConversationId(null);
       setMessages([]);
     }
   };
 
-  // ─── Message Handling ────────────────────────────────────────────────────────
+  const startNewChat = useCallback(() => {
+    setCurrentConversationId(null);
+    setMessages([]);
+  }, []);
 
+  // ─── Message handling ──────────────────────────────────────────────────────
   const handleSendMessage = async (content: string) => {
     setLoading(true);
     try {
@@ -235,12 +215,12 @@ export default function ChatPage() {
         content,
         created_at: new Date().toISOString(),
       };
-      setMessages((prev) => [...prev, userMessage]);
+      setMessages((previous) => [...previous, userMessage]);
 
       const conversationalReply = getConversationalResponse(content, personality);
 
       if (conversationalReply) {
-        await new Promise((r) => setTimeout(r, 350));
+        await new Promise((resolve) => setTimeout(resolve, 350));
 
         const assistantMessage: Message = {
           id: crypto.randomUUID(),
@@ -249,11 +229,16 @@ export default function ChatPage() {
           content: conversationalReply,
           created_at: new Date().toISOString(),
         };
-        setMessages((prev) => [...prev, assistantMessage]);
+        setMessages((previous) => [...previous, assistantMessage]);
 
         await supabase.from('messages').insert({ conversation_id: conversationId, role: 'user', content });
-        await supabase.from('messages').insert({ conversation_id: conversationId, role: 'assistant', content: conversationalReply });
-        await supabase.from('conversations').update({ updated_at: new Date().toISOString() }).eq('id', conversationId);
+        await supabase
+          .from('messages')
+          .insert({ conversation_id: conversationId, role: 'assistant', content: conversationalReply });
+        await supabase
+          .from('conversations')
+          .update({ updated_at: new Date().toISOString() })
+          .eq('id', conversationId);
         await loadConversations();
         return;
       }
@@ -270,46 +255,56 @@ export default function ChatPage() {
         sources: aiResult.sources,
         created_at: new Date().toISOString(),
       };
-      setMessages((prev) => [...prev, assistantMessage]);
+      setMessages((previous) => [...previous, assistantMessage]);
 
       await supabase.from('messages').insert({
-        conversation_id: conversationId, role: 'assistant',
-        content: aiResult.response, sources: aiResult.sources,
-      });
-      await supabase.from('conversations').update({ updated_at: new Date().toISOString() }).eq('id', conversationId);
-      await loadConversations();
-
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      console.error('Error sending message:', msg);
-      
-      let errorMsg = `Something went wrong: ${msg}`;
-      if (msg.includes('GROQ_API_KEY') || msg.includes('not configured')) {
-        errorMsg = `AI is not configured. Please add VITE_GROQ_API_KEY to your environment variables.`;
-      }
-      
-      setMessages((prev) => [...prev, {
-        id: crypto.randomUUID(),
-        conversation_id: currentConversationId || '',
+        conversation_id: conversationId,
         role: 'assistant',
-        content: errorMsg,
-        created_at: new Date().toISOString(),
-      }]);
+        content: aiResult.response,
+        sources: aiResult.sources,
+      });
+      await supabase
+        .from('conversations')
+        .update({ updated_at: new Date().toISOString() })
+        .eq('id', conversationId);
+      await loadConversations();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error('Error sending message:', message);
+
+      let errorMessage = `Something went wrong: ${message}`;
+      if (message.includes('GROQ_API_KEY') || message.includes('not configured')) {
+        errorMessage = 'AI is not configured. Please add VITE_GROQ_API_KEY to your environment variables.';
+      }
+
+      setMessages((previous) => [
+        ...previous,
+        {
+          id: crypto.randomUUID(),
+          conversation_id: currentConversationId ?? '',
+          role: 'assistant',
+          content: errorMessage,
+          created_at: new Date().toISOString(),
+        },
+      ]);
     } finally {
       setLoading(false);
     }
   };
 
-  const handleAction = useCallback((action: string) => {
-    const lastAiMessage = [...messages].reverse().find(m => m.role === 'assistant');
-    if (lastAiMessage) {
-      const prompt = getQuickActionPrompt(action, lastAiMessage.content);
-      handleSendMessage(prompt);
-    }
-  }, [messages, handleSendMessage]);
+  const handleAction = useCallback(
+    (action: string) => {
+      const lastAiMessage = [...messages].reverse().find((message) => message.role === 'assistant');
+      if (lastAiMessage) {
+        const prompt = getQuickActionPrompt(action, lastAiMessage.content);
+        handleSendMessage(prompt);
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [messages],
+  );
 
-  // ─── Settings Handlers ───────────────────────────────────────────────────────
-
+  // ─── Settings handlers ─────────────────────────────────────────────────────
   const handleModelChange = async (modelId: string) => {
     setSelectedModel(modelId);
     localStorage.setItem('selectedModel', modelId);
@@ -317,246 +312,161 @@ export default function ChatPage() {
   };
 
   const toggleFocusMode = async () => {
-    const newValue = !focusMode;
-    setFocusMode(newValue);
-    localStorage.setItem('focusMode', String(newValue));
-    await updateUserSettings({ focus_mode: newValue });
-  };
-
-  const toggleDarkMode = () => {
-    setDarkMode(prev => !prev);
-    localStorage.setItem('darkMode', String(!darkMode));
+    const nextValue = !focusMode;
+    setFocusMode(nextValue);
+    localStorage.setItem('focusMode', String(nextValue));
+    await updateUserSettings({ focus_mode: nextValue });
   };
 
   const handleAgentSelect = (agent: AIAgent) => {
+    setAgentsPanelOpen(false);
     handleSendMessage(`I want to use the ${agent.name} agent. ${agent.description}`);
   };
 
-  // ─── Hamburger Menu Handlers ─────────────────────────────────────────────────
-
-  const handleMenuClick = () => {
-    setSidebarOpen(true);
-    if (!menuGlowDismissed) {
-      setMenuGlowDismissed(true);
-      localStorage.setItem('menuGlowDismissed', 'true');
-    }
-  };
-
-  // ─── Keyboard Shortcuts ──────────────────────────────────────────────────────
-
+  // ─── Keyboard shortcuts ────────────────────────────────────────────────────
   useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === 'n') {
-        e.preventDefault();
-        setCurrentConversationId(null);
-        setMessages([]);
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'n') {
+        event.preventDefault();
+        startNewChat();
       }
-      if ((e.ctrlKey || e.metaKey) && e.key === 'd') {
-        e.preventDefault();
-        toggleDarkMode();
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'd') {
+        event.preventDefault();
+        toggleTheme();
       }
-      if (e.key === 'Escape') {
+      if (event.key === 'Escape') {
         setSidebarOpen(false);
         setAgentsPanelOpen(false);
       }
     };
+
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [darkMode]);
+  }, [startNewChat, toggleTheme]);
 
-  // ─── Mobile Focus Mode ──────────────────────────────────────────────────────
-  const showMobileFocus = focusMode && isMobile;
-
-  // ─── Render ──────────────────────────────────────────────────────────────────
+  const hideChrome = focusMode && isMobile;
 
   return (
-    <div className={`flex flex-col lg:flex-row h-[100dvh] relative overflow-hidden circuit-bg ${
-      focusMode ? 'focus-mode-active' : ''
-    }`}>
-      {/* ─── Left Sidebar ────────────────────────────────────────────────────── */}
-      {!showMobileFocus && (
+    <div
+      className={`relative flex h-[100dvh] w-full overflow-hidden overflow-x-hidden bg-app text-primary ${
+        focusMode ? 'focus-mode-active' : ''
+      }`}
+    >
+      {/* Background: dotted grid, radial glow and (light mode) wave lines */}
+      <div className="pointer-events-none absolute inset-0 holo-dots" />
+      <div className="pointer-events-none absolute inset-0 hero-glow" />
+      <svg
+        className="pointer-events-none absolute inset-0 h-full w-full text-accent opacity-[0.14] dark:opacity-0"
+        viewBox="0 0 1440 900"
+        preserveAspectRatio="none"
+        aria-hidden="true"
+      >
+        <path
+          d="M-40 640 C 240 470, 520 780, 840 560 S 1280 380, 1500 520"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.1"
+        />
+        <path
+          d="M-60 730 C 300 560, 580 850, 920 640 S 1320 470, 1520 610"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="0.8"
+          opacity="0.6"
+        />
+      </svg>
+
+      {/* Left sidebar */}
+      {!hideChrome && (
         <ConversationSidebar
           conversations={conversations}
           currentConversationId={currentConversationId}
-          onSelectConversation={(id) => { setCurrentConversationId(id); setMessages([]); }}
-          onNewChat={() => { setCurrentConversationId(null); setMessages([]); }}
+          onSelectConversation={(id) => {
+            setCurrentConversationId(id);
+            setMessages([]);
+          }}
+          onNewChat={startNewChat}
           onDeleteConversation={deleteConversation}
           isOpen={sidebarOpen}
           onClose={() => setSidebarOpen(false)}
+          onOpenAgents={() => setAgentsPanelOpen(true)}
         />
       )}
 
-      {/* ─── Main Chat Area ──────────────────────────────────────────────────── */}
-      <div className="flex-1 flex flex-col min-w-0 overflow-hidden chat-main">
-        
-        {/* ═══ Top Bar (hidden in focus mode) ═══════════════════════════ */}
-        {!showMobileFocus && (
-          <div className="flex items-center justify-between px-2 sm:px-4 py-2 sm:py-3 border-b border-gray-800/60 bg-gray-900/50 backdrop-blur-xl z-10 flex-shrink-0">
-            {/* Left: Mobile hamburger + Logo / Desktop Logo */}
-            <div className="flex items-center gap-1 sm:gap-2">
-              {/* Hamburger Menu — MOBILE ONLY with glow animation */}
-              {isMobile && (
-                <div className="relative">
-                  <button
-                    onClick={handleMenuClick}
-                    className={`p-2.5 rounded-xl hover:bg-gray-800/50 transition-all duration-200 min-w-[44px] min-h-[44px] flex items-center justify-center ${
-                      !menuGlowDismissed 
-                        ? 'text-cyan-400 bg-cyan-500/10 border border-cyan-500/40 shadow-[0_0_12px_2px_rgba(6,182,212,0.4)]' 
-                        : 'text-gray-400 hover:text-white'
-                    }`}
-                    aria-label="Open menu"
-                  >
-                    <Menu className="w-5 h-5" />
-                  </button>
-                  
-                  {/* First-visit tooltip */}
-                  {!menuGlowDismissed && (
-                    <div className="absolute top-full left-0 mt-2 w-48 p-2.5 bg-gray-800 border border-cyan-500/30 rounded-xl shadow-xl shadow-cyan-500/10 animate-slide-down z-50">
-                      <p className="text-[11px] text-gray-300 mb-2">Explore agents & tools</p>
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setMenuGlowDismissed(true);
-                          localStorage.setItem('menuGlowDismissed', 'true');
-                        }}
-                        className="w-full py-1 text-[10px] font-medium text-cyan-400 hover:text-white bg-cyan-500/10 hover:bg-cyan-500/20 rounded-lg transition-colors"
-                      >
-                        Got it
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-              
-              {/* Logo + Title */}
-              <div className="flex items-center gap-1.5">
-                <img src={APP_LOGO} alt="ITA" className="w-6 h-6" />
-                <span className="text-sm sm:text-base font-bold text-white">ITA</span>
-              </div>
-
-              {/* Model Dropdown — DESKTOP ONLY in navbar */}
-              <div className="hidden md:block">
-                <ModelDropdown selectedModel={selectedModel} onModelChange={handleModelChange} />
-              </div>
-            </div>
-
-            {/* Right: Focus → Agents → Profile (left to right) */}
-            <div className="flex items-center gap-1.5 sm:gap-2">
-              {/* Focus Mode Toggle — leftmost in right group */}
-              <button
-                onClick={toggleFocusMode}
-                className="flex items-center gap-1.5 px-2 py-1.5 rounded-xl hover:bg-gray-800/50 transition-all duration-200 min-h-[40px]"
-                aria-label="Toggle focus mode"
-              >
-                <span className="text-[10px] sm:text-xs text-gray-500">Focus</span>
-                <div className={`relative w-10 h-5 rounded-full transition-colors duration-300 ${
-                  focusMode ? 'bg-gradient-to-r from-cyan-600 to-blue-600' : 'bg-gray-700 border border-gray-600'
-                }`}>
-                  <div className={`absolute top-0.5 left-0.5 w-4 h-4 bg-white rounded-full shadow-md transition-transform duration-300 ${
-                    focusMode ? 'translate-x-5' : 'translate-x-0'
-                  }`} />
-                </div>
-              </button>
-
-              {/* Agents Panel Toggle — MOBILE ONLY (between Focus and Profile) */}
-              {isMobile && (
-                <button
-                  onClick={() => setAgentsPanelOpen(true)}
-                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/20 hover:border-cyan-500/40 transition-all duration-200 min-w-[40px] min-h-[40px]"
-                  title="Switch to a specialized assistant"
-                >
-                  <Sparkles className="w-4 h-4 text-cyan-400" />
-                  <span className="text-[10px] font-medium text-cyan-400 hidden sm:inline">Agents</span>
-                </button>
-              )}
-
-              {/* User Profile — RIGHTMOST (closest to edge) */}
-              <button
-                onClick={() => navigate('/account')}
-                className="flex items-center gap-1.5 sm:gap-2 hover:bg-gray-800/30 rounded-xl py-1 px-1.5 sm:px-2 transition-all duration-200 min-h-[40px] cursor-pointer"
-                aria-label="Open profile"
-              >
-                <Avatar src={getUserAvatar()} name={getDisplayName()} size="sm" />
-                <span className="text-[11px] sm:text-xs font-medium text-gray-300 max-w-[80px] truncate">{getDisplayName()}</span>
-              </button>
-            </div>
-          </div>
+      {/* Main area */}
+      <div className="relative z-10 flex min-w-0 flex-1 flex-col">
+        {!hideChrome && (
+          <Header
+            userName={getDisplayName()}
+            userAvatar={getUserAvatar()}
+            selectedModel={selectedModel}
+            onModelChange={handleModelChange}
+            focusMode={focusMode}
+            onToggleFocus={toggleFocusMode}
+            onOpenSidebar={() => setSidebarOpen(true)}
+            onOpenProfile={() => navigate('/account')}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenSubscription={() => navigate('/account')}
+            showMenuButton={isMobile}
+          />
         )}
 
-        {/* ═══ Mobile Model Selector (below navbar, above input) ════════════ */}
-        {isMobile && !showMobileFocus && (
-          <div className="flex items-center justify-center px-3 py-1.5 border-b border-gray-800/40 bg-gray-900/30">
-            <ModelDropdown selectedModel={selectedModel} onModelChange={handleModelChange} />
-          </div>
-        )}
-
-        {/* Mobile Focus Mode — floating exit button */}
-        {showMobileFocus && (
+        {hideChrome && (
           <button
+            type="button"
             onClick={toggleFocusMode}
-            className="fixed top-3 right-3 z-50 p-2.5 rounded-full bg-gray-800/90 border border-gray-700/50 text-gray-400 hover:text-white hover:bg-gray-700/90 transition-all backdrop-blur-sm min-w-[44px] min-h-[44px] flex items-center justify-center shadow-lg"
             aria-label="Exit focus mode"
+            className="themed fixed right-3 top-3 z-40 flex h-10 w-10 items-center justify-center rounded-full border border-subtle/25 bg-surface/90 text-secondary shadow-soft backdrop-blur-xl transition-colors hover:text-primary"
           >
-            <Minimize2 className="w-4 h-4" />
+            <Minimize2 className="h-4 w-4" strokeWidth={1.75} />
           </button>
         )}
 
-        {/* Chat Messages */}
         {messages.length === 0 && !loading ? (
-          <div className="flex-1 themed-scroll flex items-center justify-center px-4 py-6 sm:py-8">
-            <div className="text-center max-w-lg w-full animate-slide-down">
-              <div className="inline-flex items-center justify-center w-20 h-20 sm:w-24 sm:h-24 bg-gradient-to-br from-blue-600/30 to-cyan-500/30 rounded-3xl mb-4 sm:mb-6 shadow-2xl shadow-blue-500/20 animate-pulse-glow border border-blue-500/20">
-                <img src={APP_LOGO} alt="ITA AI" className="w-12 h-12 sm:w-14 sm:h-14" />
-              </div>
-              <h2 className="text-2xl sm:text-3xl md:text-4xl font-black mb-2 sm:mb-3 gradient-text-animated">
-                {greetingText}, {getDisplayName()}
-              </h2>
-              <p className="text-gray-500 text-sm sm:text-base h-6 transition-all duration-500 mb-6 sm:mb-8">
-                {subtexts[subtextIndex]}
+          <div className="themed-scroll min-h-0 flex-1">
+            <div className="flex min-h-full w-full flex-col items-center justify-center px-4 py-6 sm:py-10">
+              <HeroOrb className="mb-6 sm:mb-8" />
+
+              <h1 className="w-full text-center text-3xl font-bold leading-tight tracking-tight text-primary sm:text-4xl md:text-[44px] lg:text-5xl">
+                Hi there,{' '}
+                <span className="bg-[linear-gradient(95deg,#4F7BFF_0%,#5B7CFF_45%,#7C6CFF_100%)] bg-clip-text text-transparent">
+                  {getDisplayName()}
+                </span>
+              </h1>
+
+              <p className="mt-3 w-full text-center text-base text-secondary sm:text-lg">
+                How can I assist you today?
               </p>
-              
-              {/* Quick Suggestion Chips */}
-              <div className="flex flex-wrap justify-center gap-2">
-                {[
-                  'Explain quantum computing',
-                  'Help me debug code',
-                  'Write a poem',
-                  'Search latest AI news',
-                ].map((suggestion) => (
-                  <button
-                    key={suggestion}
-                    onClick={() => handleSendMessage(suggestion)}
-                    className="px-3 sm:px-4 py-1.5 sm:py-2 rounded-full text-xs sm:text-sm bg-gray-800/50 hover:bg-gray-800 text-gray-400 hover:text-cyan-400 border border-gray-700/50 hover:border-cyan-500/30 transition-all duration-200"
-                  >
-                    {suggestion}
-                  </button>
-                ))}
+
+              <div className="mt-7 flex w-full justify-center sm:mt-9">
+                <SuggestionChips onSelect={handleSendMessage} disabled={loading} />
               </div>
             </div>
           </div>
         ) : (
-          <div ref={chatContainerRef} className="flex-1 themed-scroll">
-            {messages.map((message) => (
-              <ChatMessage key={message.id} message={message} onAction={handleAction} />
-            ))}
-            {loading && <LoadingMessage />}
-            <div ref={messagesEndRef} className="h-4" />
+          <div ref={chatContainerRef} className="themed-scroll min-h-0 flex-1">
+            <div className="flex flex-col gap-1 py-4">
+              {messages.map((message) => (
+                <ChatMessage key={message.id} message={message} onAction={handleAction} />
+              ))}
+              {loading && <LoadingMessage />}
+              <div ref={messagesEndRef} className="h-4" />
+            </div>
           </div>
         )}
 
-        {/* Chat Input */}
         <ChatInput onSend={handleSendMessage} disabled={loading} />
       </div>
 
-      {/* ─── Right Agents Panel ──────────────────────────────────────────────── */}
-      {!showMobileFocus && (
-        <AgentsPanel
-          agents={agents}
-          onAgentSelect={handleAgentSelect}
-          isOpen={agentsPanelOpen}
-          onClose={() => setAgentsPanelOpen(false)}
-        />
-      )}
+      {/* Agents drawer (kept from the previous design) */}
+      <AgentsPanel
+        agents={agents}
+        onAgentSelect={handleAgentSelect}
+        isOpen={agentsPanelOpen}
+        onClose={() => setAgentsPanelOpen(false)}
+      />
+
+      <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </div>
   );
 }
