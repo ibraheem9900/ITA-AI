@@ -1,32 +1,82 @@
-import { useState, useRef, useEffect } from 'react';
-import { Send, Paperclip, Mic, MicOff, Loader2 } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Loader2, Mic, MicOff, Paperclip, Plus, Send, X } from 'lucide-react';
+import ModePopup, { CHAT_MODES, type ChatMode, type ChatModeId } from './ModePopup';
 
 interface ChatInputProps {
   onSend: (message: string) => void;
   disabled?: boolean;
 }
 
+// ─── Speech recognition (minimal local types, no `any`) ───────────────────────
+
+interface SpeechResultLike {
+  isFinal: boolean;
+  0: { transcript: string };
+}
+
+interface SpeechEventLike {
+  resultIndex: number;
+  results: ArrayLike<SpeechResultLike>;
+}
+
+interface SpeechRecognitionLike {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onstart: (() => void) | null;
+  onresult: ((event: SpeechEventLike) => void) | null;
+  onerror: ((event: { error: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
+
+function getSpeechRecognition(): SpeechRecognitionConstructor | null {
+  const scope = window as unknown as {
+    SpeechRecognition?: SpeechRecognitionConstructor;
+    webkitSpeechRecognition?: SpeechRecognitionConstructor;
+  };
+  return scope.SpeechRecognition ?? scope.webkitSpeechRecognition ?? null;
+}
+
 export default function ChatInput({ onSend, disabled = false }: ChatInputProps) {
   const [message, setMessage] = useState('');
   const [isRecording, setIsRecording] = useState(false);
-  const [isFocused, setIsFocused] = useState(false);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const recognitionRef = useRef<any>(null);
+  const [mode, setMode] = useState<ChatModeId | null>(null);
+  const [modeOpen, setModeOpen] = useState(false);
 
-  // Auto-resize textarea
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const modeWrapperRef = useRef<HTMLDivElement>(null);
+
+  const activeMode = CHAT_MODES.find((item) => item.id === mode) ?? null;
+
+  // Auto-resize the textarea
   useEffect(() => {
-    if (textareaRef.current) {
-      textareaRef.current.style.height = 'auto';
-      textareaRef.current.style.height = Math.min(textareaRef.current.scrollHeight, 150) + 'px';
-    }
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+    textarea.style.height = 'auto';
+    textarea.style.height = `${Math.min(textarea.scrollHeight, 150)}px`;
   }, [message]);
 
-  // Cleanup speech recognition on unmount
+  // Close the mode popup on outside click
+  useEffect(() => {
+    if (!modeOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (modeWrapperRef.current && !modeWrapperRef.current.contains(event.target as Node)) {
+        setModeOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    return () => document.removeEventListener('mousedown', handlePointerDown);
+  }, [modeOpen]);
+
+  // Stop speech recognition when unmounting
   useEffect(() => {
     return () => {
-      if (recognitionRef.current) {
-        recognitionRef.current.stop();
-      }
+      recognitionRef.current?.stop();
     };
   }, []);
 
@@ -35,22 +85,19 @@ export default function ChatInput({ onSend, disabled = false }: ChatInputProps) 
     if (!trimmed || disabled) return;
     onSend(trimmed);
     setMessage('');
-    if (textareaRef.current) {
-      textareaRef.current.style.height = 'auto';
-    }
+    if (textareaRef.current) textareaRef.current.style.height = 'auto';
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault();
       handleSubmit();
     }
   };
 
-  // ─── Voice Input (Web Speech API) ─────────────────────────────────────────
-
   const toggleVoiceRecording = () => {
-    if (!('webkitSpeechRecognition' in window) && !('SpeechRecognition' in window)) {
+    const SpeechRecognition = getSpeechRecognition();
+    if (!SpeechRecognition) {
       alert('Voice input is not supported in your browser. Please try Chrome.');
       return;
     }
@@ -61,130 +108,191 @@ export default function ChatInput({ onSend, disabled = false }: ChatInputProps) 
       return;
     }
 
-    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     const recognition = new SpeechRecognition();
     recognition.continuous = true;
     recognition.interimResults = true;
     recognition.lang = 'en-US';
 
-    recognition.onstart = () => {
-      setIsRecording(true);
-    };
+    recognition.onstart = () => setIsRecording(true);
 
-    recognition.onresult = (event: any) => {
+    recognition.onresult = (event) => {
       let finalTranscript = '';
-
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        const transcript = event.results[i][0].transcript;
-        if (event.results[i].isFinal) {
-          finalTranscript += transcript;
-        }
+      for (let index = event.resultIndex; index < event.results.length; index += 1) {
+        const result = event.results[index];
+        if (result.isFinal) finalTranscript += result[0].transcript;
       }
-
       if (finalTranscript) {
-        setMessage((prev) => (prev ? prev + ' ' + finalTranscript : finalTranscript));
+        setMessage((previous) => (previous ? `${previous} ${finalTranscript}` : finalTranscript));
       }
     };
 
-    recognition.onerror = (event: any) => {
+    recognition.onerror = (event) => {
       console.error('Speech recognition error:', event.error);
       setIsRecording(false);
     };
 
-    recognition.onend = () => {
-      setIsRecording(false);
-    };
+    recognition.onend = () => setIsRecording(false);
 
     recognitionRef.current = recognition;
     recognition.start();
   };
-
-  // ─── File Attach Handler ──────────────────────────────────────────────────
 
   const handleFileAttach = () => {
     const input = document.createElement('input');
     input.type = 'file';
     input.multiple = true;
     input.accept = 'image/*,.pdf,.doc,.docx,.txt,.csv,.json';
-    input.onchange = async (e) => {
-      const files = (e.target as HTMLInputElement).files;
+    input.onchange = (event) => {
+      const files = (event.target as HTMLInputElement).files;
       if (!files?.length) return;
-      
-      // For now, add file names to the message
-      // In production, you'd upload to Supabase Storage
-      const fileNames = Array.from(files).map(f => f.name).join(', ');
-      setMessage((prev) => prev ? `${prev}\n\nAttached: ${fileNames}` : `Attached: ${fileNames}`);
+      const fileNames = Array.from(files)
+        .map((file) => file.name)
+        .join(', ');
+      setMessage((previous) => (previous ? `${previous}\n\nAttached: ${fileNames}` : `Attached: ${fileNames}`));
     };
     input.click();
   };
 
+  const handleModeSelect = (selected: ChatMode) => {
+    setMode(selected.id);
+    setModeOpen(false);
+    textareaRef.current?.focus();
+  };
+
+  const canSend = message.trim().length > 0 && !disabled;
+
   return (
-    <div className="border-t border-gray-800/60 bg-gray-900/80 backdrop-blur-xl sticky bottom-0 z-20" style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
-      <div className="max-w-4xl mx-auto px-3 sm:px-4 py-3 sm:py-4">
-        <div className={`flex items-end gap-2 sm:gap-3 bg-gray-800/50 rounded-2xl border transition-all duration-200 ${
-          isFocused ? 'border-blue-500/50 shadow-lg shadow-blue-500/10' : 'border-gray-700/50'
-        }`}>
-          {/* Attach Button */}
-          <button
-            onClick={handleFileAttach}
-            disabled={disabled}
-            className="flex-shrink-0 p-2.5 sm:p-3 text-gray-500 hover:text-cyan-400 transition-colors disabled:opacity-50"
-            title="Attach file"
-          >
-            <Paperclip className="w-5 h-5" />
-          </button>
+    <div className="chat-input-container relative z-20 px-3 pb-3 pt-2 sm:px-6 sm:pb-6">
+      <div className="relative mx-auto w-full max-w-[900px]">
+        {/* Mode popup — anchored above the Mode button */}
+        {modeOpen && (
+          <div ref={modeWrapperRef} className="absolute bottom-full right-[84px] z-40 mb-3 sm:right-[92px]">
+            <ModePopup
+              open={modeOpen}
+              selected={mode}
+              onSelect={handleModeSelect}
+              onClose={() => {
+                setModeOpen(false);
+                textareaRef.current?.focus();
+              }}
+            />
+          </div>
+        )}
 
-          {/* Text Input */}
-          <textarea
-            ref={textareaRef}
-            value={message}
-            onChange={(e) => setMessage(e.target.value)}
-            onKeyDown={handleKeyDown}
-            onFocus={() => setIsFocused(true)}
-            onBlur={() => setIsFocused(false)}
-            placeholder="Ask anything..."
-            disabled={disabled}
-            rows={1}
-            className="flex-1 bg-transparent text-gray-100 placeholder-gray-500 resize-none outline-none py-2.5 sm:py-3 text-sm sm:text-base max-h-[150px] disabled:opacity-50 min-h-[44px]"
-          />
+        {/* Animated gradient border shell */}
+        <div className="input-glow relative rounded-[28px] p-[1.5px]">
+          <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-[28px]">
+            <div className="absolute inset-0 flex items-center justify-center">
+              <div className="input-sweep h-[520px] w-[520px] flex-shrink-0 animate-sweep-spin rounded-full motion-reduce:animate-none" />
+            </div>
+          </div>
 
-          {/* Voice Button */}
-          <button
-            onClick={toggleVoiceRecording}
-            disabled={disabled}
-            className={`flex-shrink-0 p-2.5 sm:p-3 transition-all duration-200 disabled:opacity-50 ${
-              isRecording
-                ? 'text-red-500 animate-voice-pulse'
-                : 'text-gray-500 hover:text-cyan-400'
-            }`}
-            title={isRecording ? 'Stop recording' : 'Voice input'}
-          >
-            {isRecording ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
-          </button>
+          <div className="themed relative rounded-[27px] bg-surface/85 backdrop-blur-xl">
+            <div className="flex items-end gap-1 px-2 py-2.5 sm:gap-1.5 sm:px-3">
+              <button
+                type="button"
+                onClick={handleFileAttach}
+                disabled={disabled}
+                aria-label="Attach a file"
+                title="Attach a file"
+                className="themed flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-full text-muted transition-colors hover:bg-surface-hover/80 hover:text-accent disabled:opacity-40"
+              >
+                <Paperclip className="h-5 w-5" strokeWidth={1.75} />
+              </button>
 
-          {/* Send Button */}
-          <button
-            onClick={handleSubmit}
-            disabled={!message.trim() || disabled}
-            className={`flex-shrink-0 p-2.5 sm:p-3 rounded-xl transition-all duration-200 disabled:opacity-30 ${
-              message.trim() && !disabled
-                ? 'bg-gradient-to-r from-blue-600 to-cyan-600 text-white hover:from-blue-500 hover:to-cyan-500 shadow-lg shadow-blue-500/20'
-                : 'text-gray-500'
-            }`}
-          >
-            {disabled ? (
-              <Loader2 className="w-5 h-5 animate-spin" />
-            ) : (
-              <Send className="w-5 h-5" />
-            )}
-          </button>
+              <span className="mb-2.5 hidden h-6 w-px flex-shrink-0 bg-subtle/30 sm:block" />
+
+              <textarea
+                ref={textareaRef}
+                value={message}
+                onChange={(event) => setMessage(event.target.value)}
+                onKeyDown={handleKeyDown}
+                placeholder="Ask anything…"
+                disabled={disabled}
+                rows={1}
+                aria-label="Message"
+                className="max-h-[150px] min-h-[44px] flex-1 resize-none bg-transparent py-2.5 text-[15px] leading-6 text-primary placeholder:text-muted focus:outline-none disabled:opacity-50"
+              />
+
+              <div ref={modeWrapperRef} className="mb-0.5 flex flex-shrink-0 items-center">
+                <div className="themed flex items-center rounded-full border border-subtle/30 bg-surface/50 transition-colors hover:bg-surface-hover/60">
+                  <button
+                    type="button"
+                    onClick={() => setModeOpen((open) => !open)}
+                    aria-haspopup="menu"
+                    aria-expanded={modeOpen}
+                    aria-label={activeMode ? `Chat mode: ${activeMode.label}` : 'Choose a chat mode'}
+                    className="flex items-center gap-1.5 rounded-full py-2 pl-2.5 pr-2.5 text-[13px] font-medium text-secondary transition-colors hover:text-primary"
+                  >
+                    {activeMode ? (
+                      <>
+                        <activeMode.icon className="h-4 w-4 text-accent" strokeWidth={1.75} />
+                        {activeMode.label}
+                      </>
+                    ) : (
+                      <>
+                        <Plus className="h-4 w-4" strokeWidth={2} />
+                        Mode
+                      </>
+                    )}
+                  </button>
+                  {activeMode && (
+                    <button
+                      type="button"
+                      onClick={() => setMode(null)}
+                      aria-label="Remove chat mode"
+                      className="mr-1 flex h-6 w-6 items-center justify-center rounded-full text-muted transition-colors hover:bg-surface-hover hover:text-primary"
+                    >
+                      <X className="h-3.5 w-3.5" strokeWidth={2} />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={toggleVoiceRecording}
+                disabled={disabled}
+                aria-label={isRecording ? 'Stop voice input' : 'Start voice input'}
+                title={isRecording ? 'Stop recording' : 'Voice input'}
+                className={`themed mb-0.5 flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-full border transition-colors disabled:opacity-40 ${
+                  isRecording
+                    ? 'animate-voice-pulse border-red-500/50 bg-red-500/10 text-red-500'
+                    : 'border-subtle/30 text-muted hover:bg-surface-hover/70 hover:text-accent'
+                }`}
+              >
+                {isRecording ? (
+                  <MicOff className="h-[18px] w-[18px]" strokeWidth={1.75} />
+                ) : (
+                  <Mic className="h-[18px] w-[18px]" strokeWidth={1.75} />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleSubmit}
+                disabled={!canSend}
+                aria-label="Send message"
+                className={`mb-0.5 flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-full transition-all duration-200 ${
+                  canSend
+                    ? 'bg-[linear-gradient(135deg,rgb(var(--accent)),rgb(80_145_255))] text-white shadow-[0_6px_20px_rgb(var(--glow)/0.5)] hover:brightness-110 active:scale-95'
+                    : 'cursor-not-allowed bg-accent/45 text-white/85'
+                }`}
+              >
+                {disabled ? (
+                  <Loader2 className="h-[18px] w-[18px] animate-spin" strokeWidth={2} />
+                ) : (
+                  <Send className="h-[18px] w-[18px]" strokeWidth={2} />
+                )}
+              </button>
+            </div>
+          </div>
         </div>
 
-        {/* Voice Recording Indicator */}
         {isRecording && (
-          <div className="flex items-center justify-center gap-2 mt-2 text-red-400 text-xs animate-pulse">
-            <div className="w-2 h-2 bg-red-500 rounded-full animate-voice-pulse" />
-            <span>Recording... Click to stop</span>
+          <div className="mt-2 flex items-center justify-center gap-2 text-xs text-red-500">
+            <span className="h-2 w-2 animate-voice-pulse rounded-full bg-red-500" />
+            Recording… click the mic to stop
           </div>
         )}
       </div>
