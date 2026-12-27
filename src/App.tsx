@@ -6,6 +6,7 @@ import AuthCallback from './components/AuthCallback';
 import ChatPage from './components/ChatPage';
 import ProfilePage from './components/ProfilePage';
 import ItaLogo from './components/ItaLogo';
+import { ToastProvider } from './components/ToastProvider';
 
 // Detect if the current URL contains an OAuth callback hash
 function isOAuthCallback() {
@@ -63,11 +64,13 @@ function AppContent() {
 export default function App() {
   return (
     <ThemeProvider>
-      <BrowserRouter>
-        <AuthProvider>
-          <AppContent />
-        </AuthProvider>
-      </BrowserRouter>
+      <ToastProvider>
+        <BrowserRouter>
+          <AuthProvider>
+            <AppContent />
+          </AuthProvider>
+        </BrowserRouter>
+      </ToastProvider>
     </ThemeProvider>
   );
 }

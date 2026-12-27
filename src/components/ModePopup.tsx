@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Code2, FileText, PenLine, Search, type LucideIcon } from 'lucide-react';
 
-export type ChatModeId = 'code' | 'research' | 'writing' | 'data';
+export type { ChatModeId } from '../types/chat';
+import type { ChatModeId } from '../types/chat';
 
 export interface ChatMode {
   id: ChatModeId;

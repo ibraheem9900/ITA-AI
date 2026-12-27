@@ -1,10 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
-import { Loader2, Mic, MicOff, Paperclip, Plus, Send, X } from 'lucide-react';
+import { Loader2, Mic, MicOff, Paperclip, Plus, Send, Square, X } from 'lucide-react';
 import ModePopup, { CHAT_MODES, type ChatMode, type ChatModeId } from './ModePopup';
 
+export interface ActiveAgentChip {
+  id: string;
+  name: string;
+  color: string;
+}
+
 interface ChatInputProps {
-  onSend: (message: string) => void;
+  onSend: (message: string, mode: ChatModeId | null) => void;
+  onStop: () => void;
+  streaming: boolean;
   disabled?: boolean;
+  activeAgent?: ActiveAgentChip | null;
+  onClearAgent?: () => void;
 }
 
 // ─── Speech recognition (minimal local types, no `any`) ───────────────────────
@@ -41,7 +51,14 @@ function getSpeechRecognition(): SpeechRecognitionConstructor | null {
   return scope.SpeechRecognition ?? scope.webkitSpeechRecognition ?? null;
 }
 
-export default function ChatInput({ onSend, disabled = false }: ChatInputProps) {
+export default function ChatInput({
+  onSend,
+  onStop,
+  streaming,
+  disabled = false,
+  activeAgent = null,
+  onClearAgent,
+}: ChatInputProps) {
   const [message, setMessage] = useState('');
   const [isRecording, setIsRecording] = useState(false);
   const [mode, setMode] = useState<ChatModeId | null>(null);
@@ -82,8 +99,8 @@ export default function ChatInput({ onSend, disabled = false }: ChatInputProps) 
 
   const handleSubmit = () => {
     const trimmed = message.trim();
-    if (!trimmed || disabled) return;
-    onSend(trimmed);
+    if (!trimmed || disabled || streaming) return;
+    onSend(trimmed, mode);
     setMessage('');
     if (textareaRef.current) textareaRef.current.style.height = 'auto';
   };
@@ -179,6 +196,28 @@ export default function ChatInput({ onSend, disabled = false }: ChatInputProps) 
           </div>
         )}
 
+        {/* Active agent chip */}
+        {activeAgent && (
+          <div className="mb-2 flex px-1">
+            <span className="themed inline-flex items-center gap-1.5 rounded-full border border-subtle/25 bg-surface/70 py-1 pl-2.5 pr-1 text-xs text-secondary backdrop-blur-xl">
+              <span
+                className="h-1.5 w-1.5 flex-shrink-0 rounded-full"
+                style={{ background: activeAgent.color }}
+              />
+              <span className="max-w-[220px] truncate font-medium text-primary">{activeAgent.name}</span>
+              <button
+                type="button"
+                onClick={onClearAgent}
+                aria-label={`Remove ${activeAgent.name}`}
+                title="Remove agent"
+                className="flex h-5 w-5 items-center justify-center rounded-full text-muted transition-colors hover:bg-surface-hover hover:text-primary"
+              >
+                <X className="h-3 w-3" strokeWidth={2} />
+              </button>
+            </span>
+          </div>
+        )}
+
         {/* Animated gradient border shell */}
         <div className="input-glow relative rounded-[28px] p-[1.5px]">
           <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-[28px]">
@@ -268,23 +307,35 @@ export default function ChatInput({ onSend, disabled = false }: ChatInputProps) 
                 )}
               </button>
 
-              <button
-                type="button"
-                onClick={handleSubmit}
-                disabled={!canSend}
-                aria-label="Send message"
-                className={`mb-0.5 flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-full transition-all duration-200 ${
-                  canSend
-                    ? 'bg-[linear-gradient(135deg,rgb(var(--accent)),rgb(80_145_255))] text-white shadow-[0_6px_20px_rgb(var(--glow)/0.5)] hover:brightness-110 active:scale-95'
-                    : 'cursor-not-allowed bg-accent/45 text-white/85'
-                }`}
-              >
-                {disabled ? (
-                  <Loader2 className="h-[18px] w-[18px] animate-spin" strokeWidth={2} />
-                ) : (
-                  <Send className="h-[18px] w-[18px]" strokeWidth={2} />
-                )}
-              </button>
+              {streaming ? (
+                <button
+                  type="button"
+                  onClick={onStop}
+                  aria-label="Stop the answer"
+                  title="Stop"
+                  className="themed mb-0.5 flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-full border border-subtle/30 bg-surface text-primary transition-colors hover:bg-surface-hover active:scale-95"
+                >
+                  <Square className="h-3.5 w-3.5 fill-current" strokeWidth={2} />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleSubmit}
+                  disabled={!canSend}
+                  aria-label="Send message"
+                  className={`mb-0.5 flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-full transition-all duration-200 ${
+                    canSend
+                      ? 'bg-[linear-gradient(135deg,rgb(var(--accent)),rgb(80_145_255))] text-white shadow-[0_6px_20px_rgb(var(--glow)/0.5)] hover:brightness-110 active:scale-95'
+                      : 'cursor-not-allowed bg-accent/45 text-white/85'
+                  }`}
+                >
+                  {disabled ? (
+                    <Loader2 className="h-[18px] w-[18px] animate-spin" strokeWidth={2} />
+                  ) : (
+                    <Send className="h-[18px] w-[18px]" strokeWidth={2} />
+                  )}
+                </button>
+              )}
             </div>
           </div>
         </div>

@@ -4,6 +4,8 @@ export interface Conversation {
   id: string;
   user_id: string;
   title: string;
+  mode?: ChatModeId | null;
+  agent_id?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -22,6 +24,12 @@ export interface SearchSource {
   link: string;
   snippet: string;
 }
+
+// ─── Chat mode ────────────────────────────────────────────────────────────────
+// The behaviour and prompts of each mode live in
+// `supabase/functions/ai-search/modes.ts`.
+
+export type ChatModeId = 'code' | 'research' | 'writing' | 'data';
 
 // ─── AI Agent Types ───────────────────────────────────────────────────────────
 
@@ -67,6 +75,7 @@ export interface ConversationGroup {
 }
 
 // ─── Model Version Types ──────────────────────────────────────────────────────
+// These are the two real Groq models the edge function accepts.
 
 export interface ModelVersion {
   id: string;
@@ -75,10 +84,20 @@ export interface ModelVersion {
   is_current?: boolean;
 }
 
+export const DEFAULT_MODEL_ID = 'openai/gpt-oss-20b';
+
 export const MODEL_VERSIONS: ModelVersion[] = [
-  { id: 'ita-v2.1', name: 'ITA v2.1', description: 'Latest and most capable model', is_current: true },
-  { id: 'ita-lite', name: 'ITA-Lite', description: 'Faster responses, lighter tasks' },
-  { id: 'ita-legacy', name: 'Older Models', description: 'Previous generation models' },
+  {
+    id: 'openai/gpt-oss-20b',
+    name: 'Fast',
+    description: 'GPT-OSS 20B · quick answers',
+    is_current: true,
+  },
+  {
+    id: 'openai/gpt-oss-120b',
+    name: 'Pro',
+    description: 'GPT-OSS 120B · deeper answers',
+  },
 ];
 
 // ─── Quick Action Types ───────────────────────────────────────────────────────
