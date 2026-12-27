@@ -1,14 +1,94 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+import { createClient } from "jsr:@supabase/supabase-js@2";
+import { MODE_CONFIGS, isChatModeId, type ModeConfig } from "./modes.ts";
 
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Client-Info, Apikey",
-};
+// ─── CORS ─────────────────────────────────────────────────────────────────────
+// Only the origins listed in ALLOWED_ORIGINS (plus localhost for development)
+// may call this function. Never use "*".
+const LOCAL_ORIGINS = [
+  "http://localhost:5173",
+  "http://127.0.0.1:5173",
+  "http://localhost:5174",
+  "http://127.0.0.1:5174",
+];
 
-// ─── Working Groq model names ─────────────────────────────────────────────────
-const MODEL_PRIMARY = "openai/gpt-oss-20b";   // Fast, reliable
-const MODEL_FALLBACK = "openai/gpt-oss-20b";  // Same as fallback for consistency
+function allowedOrigins(): string[] {
+  const fromEnv = (Deno.env.get("ALLOWED_ORIGINS") ?? "")
+    .split(",")
+    .map((value) => value.trim())
+    .filter(Boolean);
+  return Array.from(new Set([...fromEnv, ...LOCAL_ORIGINS]));
+}
+
+function isOriginAllowed(origin: string | null): boolean {
+  if (!origin) return false;
+  return allowedOrigins().includes(origin);
+}
+
+function corsHeaders(origin: string | null): Record<string, string> {
+  const headers: Record<string, string> = {
+    "Access-Control-Allow-Methods": "POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Client-Info, Apikey",
+    "Access-Control-Max-Age": "86400",
+    Vary: "Origin",
+  };
+  if (origin && isOriginAllowed(origin)) headers["Access-Control-Allow-Origin"] = origin;
+  return headers;
+}
+
+function json(body: unknown, status: number, origin: string | null): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...corsHeaders(origin), "Content-Type": "application/json" },
+  });
+}
+
+// ─── Supabase auth + usage limit ──────────────────────────────────────────────
+const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
+const SUPABASE_ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
+const DAILY_REQUEST_LIMIT = Number(Deno.env.get("DAILY_REQUEST_LIMIT") ?? "50");
+
+interface ChatTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
+function buildMessages(systemPrompt: string, history: ChatTurn[], userContent: string) {
+  return [
+    { role: "system", content: systemPrompt },
+    ...history,
+    { role: "user", content: userContent },
+  ];
+}
+
+function sanitizeHistory(input: unknown): ChatTurn[] {
+  if (!Array.isArray(input)) return [];
+  return input
+    .filter((turn): turn is ChatTurn =>
+      !!turn &&
+      typeof turn === "object" &&
+      (turn.role === "user" || turn.role === "assistant") &&
+      typeof turn.content === "string"
+    )
+    .slice(-10)
+    .map((turn) => ({ role: turn.role, content: turn.content.slice(0, 2000) }));
+}
+
+function userClient(authorization: string) {
+  return createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+    global: { headers: { Authorization: authorization } },
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+}
+
+// ─── Groq models ──────────────────────────────────────────────────────────────
+// Only these two models are accepted from the browser.
+const MODEL_DEFAULT = "openai/gpt-oss-20b"; // Fast
+const ALLOWED_MODELS = new Set([MODEL_DEFAULT, "openai/gpt-oss-120b"]); // Fast + Pro
+
+function pickModel(value: unknown): string {
+  return typeof value === "string" && ALLOWED_MODELS.has(value) ? value : MODEL_DEFAULT;
+}
 
 interface SearchResult {
   title: string;
@@ -16,36 +96,7 @@ interface SearchResult {
   snippet: string;
 }
 
-// ─── Conversational detection ─────────────────────────────────────────────────
-const CONVERSATIONAL_PATTERNS = [
-  /^(hey|hi|hello|sup|what'?s up|howdy|hiya|yo|greetings|salut|ciao|bonjour|hola|olá|سلام|مرحبا|مرحباً|أهلاً)[\s!?.]*$/i,
-  /^how are you(\s+(doing|going|today|feeling|holding up))?[\s!?.]*$/i,
-  /^(i'?m|i am)\s+(feeling\s+)?(good|fine|great|okay|ok|bad|sad|happy|tired|bored|stressed|anxious|depressed|upset|angry|frustrated|excited|amazing|awesome|wonderful|terrible|awful|lonely|lost|confused|overwhelmed|scared|worried|nervous)[\s!?.]*$/i,
-  /^(i feel (so |very |really )?(alone|lonely|sad|depressed|hopeless|lost|empty|broken|hurt|down|low|bad|anxious|scared|worried|overwhelmed|stressed))/i,
-  /^(i need (help|someone to talk|support|advice|a friend|comfort))/i,
-  /^(thanks?|thank you|thx|ty|cheers|شكرا|شكراً|merci|gracias)[\s!?,!]*$/i,
-  /^(yes|no|yeah|nope|yep|nah|sure|okay|ok|alright|got it|i see|understood|makes sense|correct|exactly|right|true|absolutely|definitely|of course|no problem|sure thing|sounds good)[\s!?.]*$/i,
-  /^(bye|goodbye|good night|good morning|good afternoon|good evening|gn|see you|take care|cya|later|farewell|ttyl|talk later)[\s!?.]*$/i,
-  /^(who are you|what are you|what is your name|what'?s your name|who made you|are you (an? )?ai|are you (a )?robot|are you human|what can you do|tell me about yourself|introduce yourself)/i,
-  /^(lol|lmao|haha|hehe|😂|😄|😊|❤️|💙|🙏|👍|😭|😢|😔|🥺|😅|😍|🤔|🫂)[\s!?.]*$/i,
-  /^(wow|nice|cool|great|awesome|amazing|interesting|impressive|wonderful|beautiful|perfect|excellent)[\s!?.]*$/i,
-  /^(okay okay|i understand|i get it|makes sense|fair enough|fair point|good point|totally|absolutely|for sure|no worries|no problem|you'?re right)[\s!?.]*$/i,
-];
-
-function isConversational(query: string): boolean {
-  const trimmed = query.trim().toLowerCase();
-  const words = trimmed.split(/\s+/);
-
-  // Short messages without factual/search intent → conversational
-  if (words.length <= 3 &&
-    !trimmed.match(/^(what (is|are|was|were|does|do|did)|how (does|do|did|to|can|many|much)|why (is|are|was|did)|when (is|was|did)|where (is|are|was)|who (is|was|are)|which|define|explain|list|tell me about|search|find|look up|give me|show me|calculate|convert)/i)) {
-    return true;
-  }
-
-  return CONVERSATIONAL_PATTERNS.some(p => p.test(trimmed));
-}
-
-// ─── Enhanced Personality system prompts ──────────────────────────────────────
+// ─── Personality system prompts ───────────────────────────────────────────────
 
 function getPersonalityPrompt(personality: string): string {
   switch (personality) {
@@ -64,7 +115,6 @@ RESPONSE STYLE:
 - Use bullet points for key concepts
 - Include relevant examples when explaining
 - Ask follow-up questions to check understanding
-- Use emojis sparingly to keep it friendly (📚 ✨ 💡)
 
 AVOID:
 - Overly academic jargon
@@ -90,12 +140,10 @@ RESPONSE STYLE:
 - Use code blocks with proper syntax highlighting
 - Explain WHY something works, not just WHAT to do
 - Include error handling and edge cases when relevant
-- Use technical terminology accurately
 
 AVOID:
 - Overly verbose explanations for simple fixes
 - Theoretical discussions when a practical solution exists
-- Generic advice without specific implementation
 - Starting with "Certainly!" or "Of course!"
 
 IDENTITY:
@@ -115,13 +163,11 @@ RESPONSE STYLE:
 - Lead with the key insight or recommendation
 - Use bullet points for action items
 - Support claims with reasoning or data points
-- Consider multiple perspectives when analyzing
 - Be concise and respectful of time
 
 AVOID:
 - Vague recommendations without specifics
 - Overly theoretical frameworks
-- Negative or pessimistic framing
 - Ending with "I hope this helps"
 
 IDENTITY:
@@ -142,7 +188,6 @@ RESPONSE STYLE:
 - Keep responses warm but not overwhelming
 - Ask open-ended questions to understand better
 - Offer gentle suggestions when appropriate
-- Use a calm, reassuring tone
 
 AVOID:
 - Toxic positivity ("Just be happy!")
@@ -173,64 +218,13 @@ RESPONSE STYLE:
 AVOID:
 - Starting with "Great question!" or "Certainly!"
 - Generic endings like "Let me know if you need more"
-- Rephrading the question back to the user
-- Being overly formal when casual is appropriate
+- Rephrasing the question back to the user
 
 IDENTITY:
 - Your name is ITA AI
 - Never claim to be any other AI model
 - You have access to real-time web search for current information`;
   }
-}
-
-// ─── Conversational response (no web search needed) ───────────────────────────
-
-async function generateConversationalResponse(
-  userQuery: string,
-  groqKey: string,
-  personality: string
-): Promise<string> {
-  const personalityPrompt = getPersonalityPrompt(personality);
-
-  const systemPrompt = `${personalityPrompt}
-
-CRITICAL INSTRUCTIONS FOR CONVERSATIONAL MESSAGES:
-- This is a casual, conversational message (NOT a factual query)
-- Respond in 1-3 sentences MAXIMUM
-- Be natural, warm, and human-like
-- Match their energy and tone exactly
-- Think like you're texting a smart friend
-- NO essays, NO lectures, NO encyclopedic answers
-
-EXAMPLES:
-- "Hey" → "Hey! What's on your mind today?"
-- "How are you?" → "Doing great, thanks! How about you?"
-- "I'm sad" → "I'm sorry to hear that. Want to talk about what's going on?"`;
-
-  const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "Authorization": `Bearer ${groqKey}`,
-    },
-    body: JSON.stringify({
-      model: MODEL_PRIMARY,
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: userQuery },
-      ],
-      temperature: 0.85,
-      max_tokens: 150,
-    }),
-  });
-
-  if (!response.ok) {
-    const errData = await response.json();
-    throw new Error(`Groq API error: ${response.statusText} - ${JSON.stringify(errData)}`);
-  }
-
-  const data = await response.json();
-  return data.choices[0].message.content;
 }
 
 // ─── Search query generation ──────────────────────────────────────────────────
@@ -244,7 +238,7 @@ async function generateSearchQueries(userQuery: string, groqKey: string): Promis
         "Authorization": `Bearer ${groqKey}`,
       },
       body: JSON.stringify({
-        model: MODEL_PRIMARY,
+        model: MODEL_DEFAULT,
         messages: [
           {
             role: "system",
@@ -305,51 +299,131 @@ async function searchWeb(query: string, serpApiKey: string): Promise<SearchResul
   }
 }
 
-// ─── Full AI response with search results ────────────────────────────────────
+function formatResults(results: SearchResult[]): string {
+  return results
+    .map((result, index) => `[${index + 1}] ${result.title}\n${result.snippet}\nSource: ${result.link}`)
+    .join("\n\n");
+}
 
-async function generateResponse(
-  userQuery: string,
-  searchResults: SearchResult[],
-  groqKey: string,
-  personality: string
-): Promise<string> {
-  const resultsText = searchResults.length > 0
-    ? searchResults.map((r, i) => `[${i + 1}] ${r.title}\n${r.snippet}\nSource: ${r.link}`).join("\n\n")
-    : "No search results available. Answer directly from your knowledge.";
+// ─── System prompt builder ────────────────────────────────────────────────────
 
-  const personalityPrompt = getPersonalityPrompt(personality);
+const SEARCH_RULES = `HOW TO USE THE SEARCH RESULTS:
+- The results are real and current. Base the answer on them.
+- Cite a result with its number, like [1], right after the claim it supports.
+- Do not write "Based on the search results". Answer directly.
+- Do not list the links in the text. The app shows the sources under the answer.`;
 
-  const systemPrompt = `${personalityPrompt}
+const NO_SEARCH_NOTE = `Live search returned no results for this message. Answer from your own knowledge and say in one short line that live sources could not be checked.`;
 
-CRITICAL RESPONSE OPTIMIZATION FOR SEARCH-BASED QUERIES:
-- You have REAL-TIME search results — use them to provide accurate, current information
-- Lead with the DIRECT ANSWER, then add supporting details
-- Use bullet points for multiple points, code blocks for code
-- Synthesize information from multiple sources naturally
-- ALWAYS respond in the same language the user used
-- When search results are provided, reference them naturally in your response
+function buildSystemPrompt(options: {
+  personality: string;
+  mode: ModeConfig | null;
+  agentPrompt: string;
+  hasResults: boolean;
+  searchRequested: boolean;
+}): string {
+  const parts: string[] = [];
 
-RESPONSE STRUCTURE:
-1. Start with a clear, direct answer (1-2 sentences)
-2. Add key details or evidence (bullet points if multiple)
-3. Include relevant examples or context if helpful
-4. End with a natural conclusion (no generic endings)
+  if (options.agentPrompt) parts.push(`ACTIVE AGENT:\n${options.agentPrompt}`);
+  parts.push(getPersonalityPrompt(options.personality));
+  if (options.mode) parts.push(options.mode.prompt);
+  if (options.hasResults) parts.push(SEARCH_RULES);
+  else if (options.searchRequested) parts.push(NO_SEARCH_NOTE);
 
-AVOID:
-- Starting with "Based on the search results..."
-- Listing sources numerically in your response
-- Generic endings like "I hope this helps"
-- Repeating the same information in different ways
+  if (options.agentPrompt) {
+    parts.push("Keep the behaviour of the active agent above. If it conflicts with the mode, the agent wins.");
+  }
 
-EXAMPLES:
-Good: "Remote work increases productivity by 13% according to Stanford research. Key benefits include: [bullet points]"
-Bad: "Based on my research, I found several benefits of remote work. First, let me explain..."
+  return parts.join("\n\n");
+}
 
-IDENTITY:
-- Your name is ITA AI
-- You have real-time web search capability
-- Never claim to be any other AI model`;
+// ─── Streaming answer (server-sent events) ────────────────────────────────────
 
+const encoder = new TextEncoder();
+
+function sseHeaders(origin: string | null): Record<string, string> {
+  return {
+    ...corsHeaders(origin),
+    "Content-Type": "text/event-stream; charset=utf-8",
+    "Cache-Control": "no-cache, no-transform",
+    "Connection": "keep-alive",
+    "X-Accel-Buffering": "no",
+  };
+}
+
+function sseSend(controller: ReadableStreamDefaultController<Uint8Array>, payload: unknown) {
+  controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+}
+
+async function streamAnswer(options: {
+  model: string;
+  systemPrompt: string;
+  history: ChatTurn[];
+  userContent: string;
+  temperature: number;
+  maxTokens: number;
+  groqKey: string;
+  signal: AbortSignal;
+  onDelta: (text: string) => void;
+}): Promise<string> {
+  const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Authorization": `Bearer ${options.groqKey}`,
+    },
+    body: JSON.stringify({
+      model: options.model,
+      messages: buildMessages(options.systemPrompt, options.history, options.userContent),
+      temperature: options.temperature,
+      max_tokens: options.maxTokens,
+      stream: true,
+    }),
+    signal: options.signal,
+  });
+
+  if (!response.ok || !response.body) {
+    const detail = await response.text().catch(() => "");
+    throw new Error(`Groq API error: ${response.status} ${detail.slice(0, 300)}`);
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let full = "";
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    const lines = buffer.split("\n");
+    buffer = lines.pop() ?? "";
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith("data:")) continue;
+      const raw = trimmed.slice(5).trim();
+      if (!raw || raw === "[DONE]") continue;
+      try {
+        const parsed = JSON.parse(raw);
+        const delta = parsed?.choices?.[0]?.delta?.content;
+        if (typeof delta === "string" && delta.length > 0) {
+          full += delta;
+          options.onDelta(delta);
+        }
+      } catch {
+        // Keep-alive line or a partial JSON line: ignore it.
+      }
+    }
+  }
+
+  return full;
+}
+
+// ─── Title generation ─────────────────────────────────────────────────────────
+
+async function generateTitle(firstMessage: string, groqKey: string): Promise<string> {
   const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
     method: "POST",
     headers: {
@@ -357,135 +431,244 @@ IDENTITY:
       "Authorization": `Bearer ${groqKey}`,
     },
     body: JSON.stringify({
-      model: MODEL_PRIMARY,
+      model: MODEL_DEFAULT,
       messages: [
-        { role: "system", content: systemPrompt },
         {
-          role: "user",
-          content: `User's question: ${userQuery}\n\nReal-time search results:\n${resultsText}\n\nProvide a clear, helpful answer using the search results. Be direct and concise.`,
+          role: "system",
+          content: "Generate a short, descriptive conversation title (3-6 words). Return ONLY the title, nothing else. No quotes, no periods.",
         },
+        { role: "user", content: `Generate a title for: "${firstMessage}"` },
       ],
-      temperature: 0.7,
-      max_tokens: 1500,
+      temperature: 0.3,
+      max_tokens: 30,
     }),
   });
 
-  if (!response.ok) {
-    const fallback = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": `Bearer ${groqKey}`,
-      },
-      body: JSON.stringify({
-        model: MODEL_FALLBACK,
-        messages: [
-          { role: "system", content: systemPrompt },
-          {
-            role: "user",
-            content: `User's question: ${userQuery}\n\nSearch results:\n${resultsText}\n\nProvide a clear answer using available information.`,
-          },
-        ],
-        temperature: 0.7,
-        max_tokens: 1200,
-      }),
-    });
-    if (!fallback.ok) {
-      const errorData = await fallback.json();
-      throw new Error(`Groq API error: ${fallback.statusText} - ${JSON.stringify(errorData)}`);
-    }
-    const fallbackData = await fallback.json();
-    return fallbackData.choices[0].message.content;
-  }
-
+  if (!response.ok) throw new Error(`Groq API error: ${response.statusText}`);
   const data = await response.json();
   return data.choices[0].message.content;
+}
+
+// ─── Agent prompt ─────────────────────────────────────────────────────────────
+
+async function loadAgentPrompt(
+  client: ReturnType<typeof userClient>,
+  agentId: unknown
+): Promise<string> {
+  if (typeof agentId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(agentId)) {
+    return "";
+  }
+
+  const { data, error } = await client
+    .from("ai_agents")
+    .select("system_prompt, status")
+    .eq("id", agentId)
+    .maybeSingle();
+
+  if (error) {
+    console.error("Agent lookup failed:", error.message);
+    return "";
+  }
+  if (!data?.system_prompt || data.status !== "active") return "";
+
+  return String(data.system_prompt).slice(0, 4000);
 }
 
 // ─── Main handler ─────────────────────────────────────────────────────────────
 
 Deno.serve(async (req: Request) => {
+  const origin = req.headers.get("origin");
+
   if (req.method === "OPTIONS") {
-    return new Response(null, { status: 200, headers: corsHeaders });
+    return new Response(null, { status: 204, headers: corsHeaders(origin) });
+  }
+
+  if (req.method !== "POST") {
+    return json({ error: "Method not allowed" }, 405, origin);
+  }
+
+  if (!isOriginAllowed(origin)) {
+    return json({ error: "Origin not allowed" }, 403, origin);
+  }
+
+  // ── 1. Require a signed-in user ──
+  const authorization = req.headers.get("Authorization");
+  if (!authorization || !authorization.startsWith("Bearer ")) {
+    return json({ error: "Please sign in to use ITA AI.", code: "unauthorized" }, 401, origin);
+  }
+
+  if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
+    console.error("SUPABASE_URL or SUPABASE_ANON_KEY is missing");
+    return json({ error: "The AI service is not configured.", code: "config" }, 500, origin);
+  }
+
+  const token = authorization.replace(/^Bearer\s+/i, "").trim();
+  if (!token) {
+    return json({ error: "Please sign in to use ITA AI.", code: "unauthorized" }, 401, origin);
+  }
+
+  const supabase = userClient(authorization);
+  const { data: userData, error: userError } = await supabase.auth.getUser(token);
+
+  if (userError || !userData.user) {
+    return json(
+      { error: "Your session has expired. Please sign in again.", code: "unauthorized" },
+      401,
+      origin
+    );
+  }
+
+  // ── 2. Per-user daily limit ──
+  const { data: used, error: limitError } = await supabase.rpc("increment_usage");
+
+  if (limitError || typeof used !== "number") {
+    console.error("Usage limit check failed:", limitError);
+    return json(
+      { error: "Could not check your daily usage. Please try again in a moment.", code: "usage_check_failed" },
+      503,
+      origin
+    );
+  }
+
+  if (used > DAILY_REQUEST_LIMIT) {
+    return new Response(
+      JSON.stringify({
+        error: `Daily limit reached (${DAILY_REQUEST_LIMIT} messages). Please try again tomorrow.`,
+        code: "rate_limited",
+        limit: DAILY_REQUEST_LIMIT,
+        used,
+      }),
+      {
+        status: 429,
+        headers: { ...corsHeaders(origin), "Content-Type": "application/json", "Retry-After": "3600" },
+      }
+    );
   }
 
   try {
-    const { query, personality = "general" } = await req.json();
+    const body = await req.json().catch(() => null);
+    if (!body || typeof body !== "object") {
+      return json({ error: "Invalid request body" }, 400, origin);
+    }
+
+    const query = typeof body.query === "string" ? body.query.trim() : "";
+    const personality = typeof body.personality === "string" ? body.personality : "general";
+    const requestMode = body.mode === "title" ? "title" : "chat";
+    const chatMode: ModeConfig | null = isChatModeId(body.chatMode) ? MODE_CONFIGS[body.chatMode] : null;
+    const model = pickModel(body.model);
+    const history = sanitizeHistory(body.history);
 
     if (!query) {
-      return new Response(
-        JSON.stringify({ error: "Query is required" }),
-        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+      return json({ error: "Query is required" }, 400, origin);
+    }
+
+    if (query.length > 8000) {
+      return json({ error: "Your message is too long. Please shorten it." }, 400, origin);
     }
 
     const groqKey = Deno.env.get("GROQ_API_KEY");
-    const serpApiKey = Deno.env.get("SERP_API_KEY");
 
     if (!groqKey) {
-      return new Response(
-        JSON.stringify({ error: "GROQ_API_KEY is not configured in Supabase Edge Function secrets." }),
-        { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+      console.error("GROQ_API_KEY is not set in the edge function secrets");
+      return json({ error: "The AI service is not configured.", code: "config" }, 500, origin);
     }
 
-    // ── Conversational path (no web search needed) ──
-    if (isConversational(query)) {
-      console.log(`Conversational message detected: "${query}" — skipping web search`);
-      const aiResponse = await generateConversationalResponse(query, groqKey, personality);
-      return new Response(
-        JSON.stringify({ response: aiResponse, sources: [] }),
-        { headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+    if (requestMode === "title") {
+      const title = await generateTitle(query, groqKey);
+      return json({ title }, 200, origin);
     }
 
-    // ── Search path ──
-    if (!serpApiKey) {
-      // Gracefully handle missing SERP key — answer from model knowledge only
-      console.warn("SERP_API_KEY not set — answering without web search");
-      const aiResponse = await generateResponse(query, [], groqKey, personality);
-      return new Response(
-        JSON.stringify({ response: aiResponse, sources: [] }),
-        { headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
-    }
+    // ── 3. Web search (Research mode always searches) ──
+    const serpApiKey = Deno.env.get("SERP_API_KEY");
+    const searchRequested = !chatMode || chatMode.search === "always";
+    let results: SearchResult[] = [];
 
-    const searchQueries = await generateSearchQueries(query, groqKey);
-    console.log("Search queries:", searchQueries);
+    if (searchRequested && serpApiKey) {
+      const searchQueries = await generateSearchQueries(query, groqKey);
+      console.log("Search queries:", searchQueries);
 
-    const allResults: SearchResult[] = [];
-    const seenLinks = new Set<string>();
-
-    for (const searchQuery of searchQueries) {
-      const results = await searchWeb(searchQuery, serpApiKey);
-      for (const result of results) {
-        if (!seenLinks.has(result.link)) {
-          seenLinks.add(result.link);
-          allResults.push(result);
+      const seenLinks = new Set<string>();
+      for (const searchQuery of searchQueries) {
+        const found = await searchWeb(searchQuery, serpApiKey);
+        for (const result of found) {
+          if (!seenLinks.has(result.link)) {
+            seenLinks.add(result.link);
+            results.push(result);
+          }
         }
       }
+      console.log(`Found ${results.length} unique results`);
+      results = results.slice(0, 8);
+    } else if (searchRequested && !serpApiKey) {
+      console.warn("SERP_API_KEY not set — answering without web search");
     }
 
-    console.log(`Found ${allResults.length} unique results`);
-    const topResults = allResults.slice(0, 8);
-    const aiResponse = await generateResponse(query, topResults, groqKey, personality);
+    // ── 4. Agent prompt + system prompt ──
+    const agentPrompt = await loadAgentPrompt(supabase, body.agentId);
+    const systemPrompt = buildSystemPrompt({
+      personality,
+      mode: chatMode,
+      agentPrompt,
+      hasResults: results.length > 0,
+      searchRequested,
+    });
 
-    // ── Always include sources when search was performed ──
-    const sourcesToReturn = topResults.slice(0, 5);
+    const userContent = results.length > 0
+      ? `User's question: ${query}\n\nReal-time search results:\n${formatResults(results)}\n\nAnswer the question. Cite the numbered results you use.`
+      : query;
 
-    return new Response(
-      JSON.stringify({ response: aiResponse, sources: sourcesToReturn }),
-      { headers: { ...corsHeaders, "Content-Type": "application/json" } }
-    );
+    const sources = results.slice(0, 5);
 
+    // ── 5. Stream the answer ──
+    const stream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        const send = (payload: unknown) => {
+          try {
+            sseSend(controller, payload);
+          } catch {
+            // The client closed the connection.
+          }
+        };
+
+        try {
+          if (sources.length > 0) send({ type: "sources", sources });
+
+          const answer = await streamAnswer({
+            model,
+            systemPrompt,
+            history,
+            userContent,
+            temperature: chatMode?.temperature ?? 0.7,
+            maxTokens: chatMode?.maxTokens ?? 1500,
+            groqKey,
+            signal: req.signal,
+            onDelta: (text) => send({ type: "delta", text }),
+          });
+
+          if (!answer.trim()) {
+            send({ type: "error", error: "The AI returned an empty answer. Please try again." });
+          }
+          send({ type: "done" });
+        } catch (error) {
+          if (req.signal.aborted) {
+            console.log("Client stopped the answer");
+          } else {
+            console.error("Streaming error:", error);
+            send({ type: "error", error: "The AI stopped before the answer was complete. Please try again." });
+          }
+        } finally {
+          try {
+            controller.close();
+          } catch {
+            // Already closed.
+          }
+        }
+      },
+    });
+
+    return new Response(stream, { status: 200, headers: sseHeaders(origin) });
   } catch (error) {
     console.error("Error in ai-search function:", error);
-    return new Response(
-      JSON.stringify({
-        error: "Something went wrong processing your request.",
-        details: error instanceof Error ? error.message : String(error),
-      }),
-      { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-    );
+    return json({ error: "Something went wrong processing your request." }, 500, origin);
   }
 });
